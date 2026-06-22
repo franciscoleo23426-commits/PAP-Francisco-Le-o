@@ -1,0 +1,246 @@
+esphome:
+  name: caixa-climatica
+  friendly_name: Caixa climática
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+api:
+ota:
+  platform: esphome
+  password: "d15833e4207358ee06da248da7231c87"
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+captive_portal:
+
+uart:
+  - id: uart_pmsx003_EX
+    rx_pin: GPIO10
+    baud_rate: 9600
+  
+  - id: uart_mhz19
+    rx_pin: GPIO20
+    tx_pin: GPIO21
+    baud_rate: 9600
+
+i2c:
+  sda: GPIO1
+  scl: GPIO0
+  scan: true
+
+globals:
+  - id: baseline
+    type: float
+    restore_value: yes
+    initial_value: '1.0'
+  - id: soma_calib
+    type: float
+    initial_value: '0'
+  - id: amostras_cont
+    type: int
+    initial_value: '0'
+  - id: a_calibrar
+    type: bool
+    initial_value: 'false'
+    
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(a_calibrar);'
+          then:
+            - lambda: |-
+                id(soma_calib) += id(mq).state;
+                id(amostras_cont)++;
+                ESP_LOGD("calib", "Amostra %d recolhida...", id(amostras_cont));
+                
+                if (id(amostras_cont) >= 30) {
+                  id(a_calibrar) = false;
+                  float res = id(soma_calib) / id(amostras_cont);
+                  id(baseline) = res;
+                  id(baseline_sensor).publish_state(res);
+                  id(soma_calib) = 0;
+                  id(amostras_cont) = 0;
+                  ESP_LOGI("calib", "Calibração Terminada! Nova Baseline: %.3f", res);
+                }
+
+sensor:
+  - platform: pmsx003
+    uart_id: uart_pmsx003_EX
+    type: PMS5003S
+    pm_1_0:
+      name: "EX PM1.0"
+      id: pm1_EX
+      on_value:
+        then:
+          - component.update: estado
+    pm_2_5:
+      name: "EX PM2.5"
+      id: pm25_EX
+    pm_10_0:
+      name: "EX PM10"
+      id: pm10_EX
+
+  - platform: mhz19
+    uart_id: uart_mhz19
+    co2:
+      name: "CO₂"
+      id: co2_value
+    temperature:
+      name: "EX MH-Z19C"
+      id: temp_mhz19
+    automatic_baseline_calibration: true
+  
+  - platform: bme280_i2c
+    temperature:
+      name: "EX Temperatura"
+      id: temp_bme_EX
+    pressure:
+      name: "EX Pressão"
+      id: press_bme_EX
+    humidity:
+      name: "EX Humidade"
+      id: hum_bme_EX
+    address: 0x76
+    update_interval: 25s
+
+  - platform: adc
+    pin: GPIO2
+    id: mq
+    name: "MQ-2 Gás"
+    attenuation: 11db
+    update_interval: 1s
+
+  - platform: adc
+    pin: GPIO4
+    id: wind_speed_raw
+    name: "Velocidade do Vento"
+    unit_of_measurement: "km/h"
+    icon: "mdi:weather-windy"
+    attenuation: 11db
+    update_interval: 0.5s
+    filters:
+      - calibrate_linear:
+          - 0.66 -> 0.0
+          - 3.33 -> 108.0
+      - lambda: "return x < 1.0 ? 0.0 : x;"
+
+  - platform: adc
+    pin: GPIO3
+    id: wind_dir_raw
+    name: "Voltagem Direção Bruta"
+    attenuation: 11db
+    update_interval: 0.5s
+    filters:
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 1
+
+  - platform: template
+    name: "MQ2 Baseline Atual"
+    id: baseline_sensor
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    lambda: |-
+      return id(baseline);
+
+text_sensor:
+  - platform: template
+    name: "estado do hambiente" 
+    id: estado 
+    lambda: |-
+      if(id(pm1_EX).state < 10) return {"Bom"};
+      if(id(pm1_EX).state < 25) return {"suspensão de particulas"};
+      if(id(pm1_EX).state < 50) return {"fumos confirmados"};
+      return {"incendio perto"};
+
+  - platform: template
+    name: "estado do hambiente pm25" 
+    id: estado25
+    lambda: |-
+      if(id(pm25_EX).state < 15) return {"bom"};
+      if(id(pm25_EX).state < 35) return {"suspeito"};
+      if(id(pm25_EX).state < 75) return {"fumo presente"};
+      if(id(pm25_EX).state < 150) return {"incêndio proximo"};
+      return {"incêndio muito proximo"};
+
+  - platform: template
+    name: "estado do hambiente pm10" 
+    id: estado10
+    lambda: |-
+      if(id(pm10_EX).state < 20) return {"bom"};
+      if(id(pm10_EX).state < 40) return {"normal"};
+      if(id(pm10_EX).state < 80) return {"poeira"};
+      if(id(pm10_EX).state < 150) return {"fumo distante"};
+      if(id(pm10_EX).state < 250) return {"fumo intenso"};
+      return {"incêndio perto"};
+
+  - platform: template
+    name: "CO2"
+    id: CO2
+    lambda: |-
+      if(id(co2_value).state < 800) return {"normal"};
+      if(id(co2_value).state < 1200) return {"ambiente pesado"};
+      if(id(co2_value).state < 2000) return {"combustão distante"};
+      return {"combustão proxima"};
+
+  - platform: template
+    name: "probabilidade de incêndio"
+    id: incendio
+    lambda: |-
+      float mq_val = id(mq).state;
+      float base = id(baseline);
+      if((id(pm25_EX).state >= 80) && (mq_val > (base + 0.5))) return {"incêndio"};
+      if(id(pm25_EX).state >= 35 && (mq_val > (base + 0.2))) return {"fumo"};
+      if(id(pm10_EX).state >= 80 && mq_val < (base + 0.1)) return {"polen"};
+      return {"normal"};
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: 'return x == "incêndio";'
+            then:
+              - homeassistant.service:
+                  service: cover.open_cover
+                  data:
+                    entity_id: cover.cortina
+
+  - platform: template
+    name: "Direção do Vento"
+    icon: "mdi:compass-outline"
+    update_interval: 0.5s
+    lambda: |-
+      float v = id(wind_dir_raw).state;
+      float v_min = 0.66; 
+      float v_max = 3.33;
+      if (v < 0.5) return {"Sem Sinal"}; 
+      float deg = (v - v_min) * (360.0 / (v_max - v_min));
+      if (deg < 0) deg = 0;
+      if (deg > 360) deg = 360;
+      if (deg < 22.5 || deg >= 337.5) return {"Norte"};
+      if (deg < 67.5)  return {"Nordeste"};
+      if (deg < 112.5) return {"Este"};
+      if (deg < 157.5) return {"Sudeste"};
+      if (deg < 202.5) return {"Sul"};
+      if (deg < 247.5) return {"Sudoeste"};
+      if (deg < 292.5) return {"Oeste"};
+      return {"Noroeste"};
+
+button:
+  - platform: template
+    name: "Iniciar Calibração MQ2"
+    icon: "mdi:gauge-full"
+    on_press:
+      then:
+        - lambda: |-
+            id(soma_calib) = 0;
+            id(amostras_cont) = 0;
+            id(a_calibrar) = true;
+        - logger.log: "A iniciar recolha de amostras (30s)..."

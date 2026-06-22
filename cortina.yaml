@@ -1,0 +1,249 @@
+esphome:
+  name: cortina
+  friendly_name: Cortina
+ 
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  services:
+    # Serviço para mover o motor para passos
+    - service: pos_stepper
+      variables:
+        target: int
+      then:
+        - stepper.set_target:
+            id: motor_cortina
+            target: !lambda 'return target;'
+        
+    # Serviço para mover por percentagem
+    - service: set_cortina_percent
+      variables:
+        pct: float
+      then:
+        - globals.set:
+            id: alvo_motor
+            value: !lambda 'return int(pct * 10000);'
+        - stepper.set_target:
+            id: motor_cortina
+            target: !lambda 'return id(alvo_motor);'
+
+ota:
+  platform: esphome
+  password: "d15833e4207358ee06da248da7231c87"
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+captive_portal:
+
+uart:
+- id: uart_pmsx003_QS
+  rx_pin: GPIO20
+  baud_rate: 9600
+
+i2c:
+  sda: GPIO3
+  scl: GPIO4
+  scan: true
+
+# ------------------------
+# FINS DE CURSO
+# ------------------------
+binary_sensor:
+  - platform: gpio
+    id: fim_superior
+    name: "Fim Superior"
+    pin:
+      number: GPIO9
+      mode: INPUT_PULLUP
+    on_press:
+      - logger.log: "Fim superior atingido"
+      - stepper.set_target:
+          id: motor_cortina
+          target: !lambda 'return id(motor_cortina).current_position;'
+      - stepper.report_position:
+          id: motor_cortina
+          position: 1000000
+
+  - platform: gpio
+    id: fim_inferior
+    name: "Fim Inferior"
+    pin:
+      number: GPIO8
+      mode: INPUT_PULLUP
+    on_press:
+      - logger.log: "Fim inferior atingido"
+      - stepper.set_target:
+          id: motor_cortina
+          target: !lambda 'return id(motor_cortina).current_position;'
+      - stepper.report_position:
+          id: motor_cortina
+          position: 0
+# ------------------------
+# VARIÁVEIS GLOBAIS
+# ------------------------
+globals:
+  - id: calibrado
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: alvo_motor
+    type: int
+    restore_value: no
+    initial_value: "0"
+
+# ------------------------
+# A4988 MOTOR
+# ------------------------
+stepper:
+  - platform: a4988
+    id: motor_cortina
+    step_pin: GPIO6
+    dir_pin: GPIO5
+    sleep_pin: GPIO7
+    max_speed: 2000
+    acceleration: 800
+
+# ------------------------
+# SENSOR 
+# ------------------------
+sensor:
+  - platform: pmsx003
+    uart_id: uart_pmsx003_QS
+    type: PMS5003S
+    pm_1_0:
+      name: "QS PM1.0"
+      id: pm1_QS
+    pm_2_5:
+      name: "QS PM2.5"
+      id: pm25_QS
+    pm_10_0:
+      name: "QS PM10"
+      id: pm10_QS
+
+  - platform: bme280_i2c
+    temperature:
+      name: "QS Temperatura"
+      id: temp
+    pressure:
+      name: "QS Pressão"
+      id: press
+    humidity:
+      name: "QS Humidade"
+      id: hum
+    address: 0x76
+    
+
+
+
+# ------------------------
+# COVER (SEM POSITION_ACTION)
+# ------------------------
+cover:
+  - platform: template
+    name: "Cortina"
+    id: cortina_cover
+    device_class: curtain
+
+    open_action:
+      - logger.log: "Abrindo cortina"
+      - stepper.set_target:
+          id: motor_cortina
+          target: 1000000
+
+    close_action:
+      - logger.log: "Fechando cortina"
+      - stepper.set_target:
+          id: motor_cortina
+          target: 0
+
+    stop_action:
+      - logger.log: "Parando cortina"
+      - lambda: |-
+          id(motor_cortina).set_target(id(motor_cortina).current_position);
+
+    optimistic: true
+    assumed_state: true
+ 
+
+        
+text_sensor:
+  - platform: template
+    name: "estado do hambiente" 
+    id: estado 
+    lambda: |-
+      //pm1
+      if(id(pm1_QS).state < 10){
+      return std::string("Bom");
+      }else
+       if(id(pm1_QS).state < 25){
+       return std::string("suspensão de particulas");
+       }else
+         if(id(pm1_QS).state < 50){
+         return std::string("fumos confirmados");
+         }else{
+           return std::string("incendio perto");}
+
+
+  - platform: template
+    name: "estado do hambiente pm25" 
+    id: estado25
+    lambda: |-
+      //pm2.5
+      if(id(pm25_QS).state < 15){
+      return std::string("bom");
+      }else 
+        if(id(pm25_QS).state < 35){
+        return std::string("suspeito");
+        }else
+          if(id(pm25_QS).state < 75){
+          return std::string("fumo presente");
+          }else
+            if(id(pm25_QS).state < 150){
+            return std::string("incêndio proximo");
+            }else{
+              return std::string("incêndio muito proximo");}
+
+  - platform: template
+    name: "estado do hambiente pm10" 
+    id: estado10
+    lambda: |-
+      //pm10
+      if(id(pm10_QS).state < 20){
+      return std::string("bom");
+      }else 
+        if(id(pm10_QS).state < 40){
+        return std::string("normal");
+        }else
+          if(id(pm10_QS).state < 80){
+          return std::string("poeira");
+          }else
+            if(id(pm10_QS).state < 150){
+            return std::string("fumo distante");
+            }else
+              if(id(pm10_QS).state < 250){
+              return std::string("fumo intenso");
+              }else{
+                return std::string("incêndio perto");}
+
+  - platform: template
+    name: "qualidade do ar"
+    id: qualidade
+    lambda: |-
+      if(id(pm10_QS).state >= 50 || id(pm25_QS).state >= 35 || id(hum).state > 65) {
+      return std::string("mau");
+      }else
+        if(id(pm10_QS).state >= 20 || id(pm25_QS).state >= 35 || id(hum).state > 55){
+        return std::string("aceitavel");
+        }else{
+          return std::string("bom");
+          }
+
+

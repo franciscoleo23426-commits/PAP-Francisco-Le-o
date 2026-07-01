@@ -1,7 +1,7 @@
 esphome:
   name: cortina
   friendly_name: Cortina
- 
+
 esp32:
   board: esp32-c3-devkitm-1
   framework:
@@ -10,8 +10,34 @@ esp32:
 logger:
 
 api:
-  services:
-    # Serviço para mover o motor para passos
+  actions:
+    - action: calibrar
+      then:
+        - script.execute: script_calibrar
+
+    - action: set_cortina_percent
+      variables:
+        pct: float
+      then:
+        - if:
+            condition:
+              lambda: 'return id(calibrado);'
+            then:
+              - stepper.set_target:
+                  id: motor_cortina
+                  target: !lambda 'return int((pct / 100.0) * id(total_passos));'
+            else:
+              - logger.log: "Motor não calibrado!"
+
+    - action: pos_stepper
+      variables:
+        target: int
+      then:
+        - stepper.set_target:
+            id: motor_cortina
+            target: !lambda 'return target;'
+
+    # Move para passos absolutos (debug)
     - service: pos_stepper
       variables:
         target: int
@@ -19,18 +45,6 @@ api:
         - stepper.set_target:
             id: motor_cortina
             target: !lambda 'return target;'
-        
-    # Serviço para mover por percentagem
-    - service: set_cortina_percent
-      variables:
-        pct: float
-      then:
-        - globals.set:
-            id: alvo_motor
-            value: !lambda 'return int(pct * 10000);'
-        - stepper.set_target:
-            id: motor_cortina
-            target: !lambda 'return id(alvo_motor);'
 
 ota:
   platform: esphome
@@ -43,14 +57,33 @@ wifi:
 captive_portal:
 
 uart:
-- id: uart_pmsx003_QS
-  rx_pin: GPIO20
-  baud_rate: 9600
+  - id: uart_pmsx003_QS
+    rx_pin: GPIO20
+    baud_rate: 9600
 
 i2c:
   sda: GPIO3
   scl: GPIO4
   scan: true
+
+# ------------------------
+# VARIÁVEIS GLOBAIS
+# ------------------------
+globals:
+  - id: calibrado
+    type: bool
+    restore_value: yes          # mantém calibração após reboot
+    initial_value: "false"
+
+  - id: total_passos
+    type: int
+    restore_value: yes          # mantém o valor medido após reboot
+    initial_value: "0"
+
+  - id: a_calibrar
+    type: bool
+    restore_value: no
+    initial_value: "false"
 
 # ------------------------
 # FINS DE CURSO
@@ -63,13 +96,29 @@ binary_sensor:
       number: GPIO9
       mode: INPUT_PULLUP
     on_press:
-      - logger.log: "Fim superior atingido"
-      - stepper.set_target:
-          id: motor_cortina
-          target: !lambda 'return id(motor_cortina).current_position;'
-      - stepper.report_position:
-          id: motor_cortina
-          position: 1000000
+      then:
+        - if:
+            # Durante calibração: marca posição 0 e começa a descer
+            condition:
+              lambda: 'return id(a_calibrar);'
+            then:
+              - logger.log: "Calibração: fim superior atingido → posição = 0"
+              - stepper.report_position:
+                  id: motor_cortina
+                  position: 0
+              - stepper.set_target:
+                  id: motor_cortina
+                  target: 0
+              - delay: 300ms
+              - stepper.set_target:
+                  id: motor_cortina
+                  target: -200000      # desce (valor grande negativo)
+            else:
+              # Proteção normal: para imediatamente
+              - logger.log: "Fim superior atingido (proteção)"
+              - stepper.set_target:
+                  id: motor_cortina
+                  target: !lambda 'return id(motor_cortina).current_position;'
 
   - platform: gpio
     id: fim_inferior
@@ -78,26 +127,52 @@ binary_sensor:
       number: GPIO8
       mode: INPUT_PULLUP
     on_press:
-      - logger.log: "Fim inferior atingido"
+      then:
+        - if:
+            # Durante calibração: guarda o total de passos e termina
+            condition:
+              lambda: 'return id(a_calibrar);'
+            then:
+              - logger.log: "Calibração: fim inferior atingido → guarda total de passos"
+              - stepper.set_target:
+                  id: motor_cortina
+                  target: !lambda 'return id(motor_cortina).current_position;'
+              - globals.set:
+                  id: total_passos
+                  value: !lambda 'return abs(id(motor_cortina).current_position);'
+              - globals.set:
+                  id: calibrado
+                  value: "true"
+              - globals.set:
+                  id: a_calibrar
+                  value: "false"
+              - logger.log:
+                  format: "Calibração concluída! Total de passos: %d"
+                  args: ["id(total_passos)"]
+            else:
+              # Proteção normal: para imediatamente
+              - logger.log: "Fim inferior atingido (proteção)"
+              - stepper.set_target:
+                  id: motor_cortina
+                  target: !lambda 'return id(motor_cortina).current_position;'
+
+# ------------------------
+# SCRIPT DE CALIBRAÇÃO
+# ------------------------
+script:
+  - id: script_calibrar
+    then:
+      - logger.log: "A iniciar calibração..."
+      - globals.set:
+          id: calibrado
+          value: "false"
+      - globals.set:
+          id: a_calibrar
+          value: "true"
+      # Sobe até ao fim de curso superior
       - stepper.set_target:
           id: motor_cortina
-          target: !lambda 'return id(motor_cortina).current_position;'
-      - stepper.report_position:
-          id: motor_cortina
-          position: 0
-# ------------------------
-# VARIÁVEIS GLOBAIS
-# ------------------------
-globals:
-  - id: calibrado
-    type: bool
-    restore_value: no
-    initial_value: "false"
-
-  - id: alvo_motor
-    type: int
-    restore_value: no
-    initial_value: "0"
+          target: 200000          # valor grande positivo → sobe até fim de curso parar
 
 # ------------------------
 # A4988 MOTOR
@@ -106,13 +181,15 @@ stepper:
   - platform: a4988
     id: motor_cortina
     step_pin: GPIO6
-    dir_pin: GPIO5
+    dir_pin: 
+      number: GPIO5
+      inverted: true  
     sleep_pin: GPIO7
     max_speed: 2000
-    acceleration: 800
+    acceleration: 600
 
 # ------------------------
-# SENSOR 
+# SENSORES
 # ------------------------
 sensor:
   - platform: pmsx003
@@ -139,111 +216,98 @@ sensor:
       name: "QS Humidade"
       id: hum
     address: 0x76
-    
+    update_interval: 1s
 
-
+  # Expõe total_passos ao Home Assistant (útil para debug)
+  - platform: template
+    name: "Total Passos Calibrados"
+    lambda: 'return id(total_passos);'
+    update_interval: 1s
 
 # ------------------------
-# COVER (SEM POSITION_ACTION)
+# COVER
 # ------------------------
 cover:
   - platform: template
     name: "Cortina"
     id: cortina_cover
-    device_class: curtain
+    device_class: shutter
 
     open_action:
-      - logger.log: "Abrindo cortina"
-      - stepper.set_target:
-          id: motor_cortina
-          target: 1000000
+      - if:
+          condition:
+            lambda: 'return id(calibrado);'
+          then:
+            - stepper.set_target:
+                id: motor_cortina
+                target: 0             # posição 0 = topo (fim superior)
+          else:
+            - logger.log: "Não calibrado — a subir até fim de curso como segurança"
+            - stepper.set_target:
+                id: motor_cortina
+                target: 200000
 
     close_action:
-      - logger.log: "Fechando cortina"
-      - stepper.set_target:
-          id: motor_cortina
-          target: 0
+      - if:
+          condition:
+            lambda: 'return id(calibrado);'
+          then:
+            - stepper.set_target:
+                id: motor_cortina
+                target: !lambda 'return -id(total_passos);'
+          else:
+            - logger.log: "Não calibrado — a descer até fim de curso como segurança"
+            - stepper.set_target:
+                id: motor_cortina
+                target: -200000
 
     stop_action:
-      - logger.log: "Parando cortina"
       - lambda: |-
           id(motor_cortina).set_target(id(motor_cortina).current_position);
 
     optimistic: true
     assumed_state: true
- 
 
-        
+# ------------------------
+# TEXT SENSORS (inalterados)
+# ------------------------
 text_sensor:
   - platform: template
-    name: "estado do hambiente" 
-    id: estado 
+    name: "Estado do ambiente"
+    id: estado
     lambda: |-
-      //pm1
-      if(id(pm1_QS).state < 10){
-      return std::string("Bom");
-      }else
-       if(id(pm1_QS).state < 25){
-       return std::string("suspensão de particulas");
-       }else
-         if(id(pm1_QS).state < 50){
-         return std::string("fumos confirmados");
-         }else{
-           return std::string("incendio perto");}
-
+      if (id(pm1_QS).state < 10) return std::string("Bom");
+      else if (id(pm1_QS).state < 25) return std::string("Suspensão de partículas");
+      else if (id(pm1_QS).state < 50) return std::string("Fumos confirmados");
+      else return std::string("Incêndio perto");
 
   - platform: template
-    name: "estado do hambiente pm25" 
+    name: "Estado do ambiente PM2.5"
     id: estado25
     lambda: |-
-      //pm2.5
-      if(id(pm25_QS).state < 15){
-      return std::string("bom");
-      }else 
-        if(id(pm25_QS).state < 35){
-        return std::string("suspeito");
-        }else
-          if(id(pm25_QS).state < 75){
-          return std::string("fumo presente");
-          }else
-            if(id(pm25_QS).state < 150){
-            return std::string("incêndio proximo");
-            }else{
-              return std::string("incêndio muito proximo");}
+      if (id(pm25_QS).state < 15) return std::string("Bom");
+      else if (id(pm25_QS).state < 35) return std::string("Suspeito");
+      else if (id(pm25_QS).state < 75) return std::string("Fumo presente");
+      else if (id(pm25_QS).state < 150) return std::string("Incêndio próximo");
+      else return std::string("Incêndio muito próximo");
 
   - platform: template
-    name: "estado do hambiente pm10" 
+    name: "Estado do ambiente PM10"
     id: estado10
     lambda: |-
-      //pm10
-      if(id(pm10_QS).state < 20){
-      return std::string("bom");
-      }else 
-        if(id(pm10_QS).state < 40){
-        return std::string("normal");
-        }else
-          if(id(pm10_QS).state < 80){
-          return std::string("poeira");
-          }else
-            if(id(pm10_QS).state < 150){
-            return std::string("fumo distante");
-            }else
-              if(id(pm10_QS).state < 250){
-              return std::string("fumo intenso");
-              }else{
-                return std::string("incêndio perto");}
+      if (id(pm10_QS).state < 20) return std::string("Bom");
+      else if (id(pm10_QS).state < 40) return std::string("Normal");
+      else if (id(pm10_QS).state < 80) return std::string("Poeira");
+      else if (id(pm10_QS).state < 150) return std::string("Fumo distante");
+      else if (id(pm10_QS).state < 250) return std::string("Fumo intenso");
+      else return std::string("Incêndio perto");
 
   - platform: template
-    name: "qualidade do ar"
+    name: "Qualidade do ar"
     id: qualidade
     lambda: |-
-      if(id(pm10_QS).state >= 50 || id(pm25_QS).state >= 35 || id(hum).state > 65) {
-      return std::string("mau");
-      }else
-        if(id(pm10_QS).state >= 20 || id(pm25_QS).state >= 35 || id(hum).state > 55){
-        return std::string("aceitavel");
-        }else{
-          return std::string("bom");
-          }
-
-
+      if (id(pm10_QS).state >= 50 || id(pm25_QS).state >= 35 || id(hum).state > 65)
+        return std::string("Mau");
+      else if (id(pm10_QS).state >= 20 || id(pm25_QS).state >= 35 || id(hum).state > 55)
+        return std::string("Aceitável");
+      else return std::string("Bom");

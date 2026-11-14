@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Bloqueador de Reels</string>
+    <string name="service_label">Bloqueador de Reels</string>
+    <string name="service_description">Bloqueia a aba Reels do Instagram, a aba Shorts do YouTube e o scroll infinito de vídeos curtos. Os vídeos que te enviam por mensagem continuam a abrir normalmente. Não recolhe nem envia nenhum dado.</string>
+</resources>

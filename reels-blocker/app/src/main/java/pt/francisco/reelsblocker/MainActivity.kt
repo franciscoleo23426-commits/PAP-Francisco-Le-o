@@ -62,11 +62,11 @@ class MainActivity : Activity() {
         })
 
         addSwitch(layout, Prefs.INSTAGRAM,
-            "Instagram – aba Reels e scroll de reels\n(página inicial e reels das mensagens continuam a funcionar)")
+            "Instagram – scroll de reels\n(página inicial, reels do feed e reels das mensagens funcionam)")
         addSwitch(layout, Prefs.YOUTUBE,
-            "YouTube – aba Shorts e scroll de Shorts\n(vídeos normais e Shorts enviados por link abrem)")
-        addSwitch(layout, Prefs.FACEBOOK, "Facebook – aba Reels")
-        addSwitch(layout, Prefs.TIKTOK, "TikTok – bloquear a app inteira")
+            "YouTube – scroll de Shorts\n(vídeos normais e Shorts enviados por link abrem)")
+        addSwitch(layout, Prefs.FACEBOOK, "Facebook – scroll de Reels")
+        addSwitch(layout, Prefs.TIKTOK, "TikTok – scroll do feed\n(mensagens e vídeos enviados funcionam; ao deslizar no feed vai para a Caixa de entrada)")
 
         counter = TextView(this).apply { setPadding(0, pad, 0, 0) }
         layout.addView(counter)

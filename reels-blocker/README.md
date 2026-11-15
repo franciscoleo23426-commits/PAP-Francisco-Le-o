@@ -4,15 +4,16 @@ App Android que bloqueia o conteúdo de vídeo curto com scroll infinito, sem bl
 
 | App | Bloqueado | Continua a funcionar |
 |---|---|---|
-| Instagram | Aba **Reels**; fazer scroll de um reel para o seguinte | Página inicial, Stories, mensagens, **reels que te enviam por mensagem** (vês esse reel e respondes) |
-| YouTube | Aba **Shorts**; scroll de um Short para o seguinte | Vídeos normais, pesquisa, Shorts abertos por link |
-| Facebook | Aba **Reels** | O resto da app |
-| TikTok | A app inteira (opcional, pode ser desligado) | — |
+| Instagram | Deslizar de um reel para o seguinte (aba Reels ou reel aberto) | Página inicial (incluindo os reels que lá aparecem), Stories, mensagens, **reels que te enviam por mensagem** |
+| YouTube | Deslizar de um Short para o seguinte | Vídeos normais, pesquisa, Shorts abertos por link |
+| Facebook | Deslizar de um Reel para o seguinte | O resto da app |
+| TikTok | Deslizar no feed (leva-te para a Caixa de entrada) | Mensagens e vídeos que te enviam |
 
 ## Como funciona
 Usa um *Serviço de Acessibilidade* do Android que só observa estas apps:
-- se a aba Reels/Shorts ficar selecionada, carrega automaticamente em "voltar";
-- se abrires um reel (por ex. a partir de uma conversa), podes vê-lo, mas ao deslizar para o próximo a app volta atrás, para a conversa.
+- só atua quando passas de um vídeo curto em ecrã inteiro para o seguinte: nessa altura carrega em "voltar";
+- o primeiro vídeo que abres (por ex. a partir de uma conversa) pode ser visto à vontade;
+- se por algum motivo atuar mais de 4 vezes em 10 s, entra em pausa 30 s para nunca deixar a app inutilizável.
 
 Não usa internet e não guarda nem envia dados.
 

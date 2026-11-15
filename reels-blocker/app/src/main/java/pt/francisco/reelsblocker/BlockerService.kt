@@ -1,6 +1,7 @@
 package pt.francisco.reelsblocker
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -9,32 +10,38 @@ import android.widget.Toast
 /**
  * Serviço de acessibilidade que vigia apenas o Instagram, YouTube, Facebook e TikTok.
  *
- * Regras:
- *  1. Se a ABA de vídeos curtos (Reels / Shorts) estiver selecionada -> volta atrás.
- *  2. Se estiver aberto o leitor de vídeos curtos (por ex. um reel que te mandaram
- *     por mensagem), o vídeo pode ser visto, mas assim que fizeres scroll para o
- *     próximo -> volta atrás (regressas à conversa).
- *  3. TikTok (opcional) é bloqueado por completo, porque a app inteira é scroll infinito.
+ * Regra única: só atua quando passas de um vídeo curto em ecrã inteiro para o seguinte
+ * (scroll num "leitor" de reels/shorts/tiktoks). Nessa altura volta atrás.
  *
- * O resto das apps (página inicial, mensagens, perfis, pesquisa...) funciona normalmente.
+ *  - Abrir a app, a página inicial, os reels que aparecem na página inicial, as mensagens,
+ *    os perfis, etc. -> nada acontece.
+ *  - Abrir um reel/vídeo que te mandaram -> podes vê-lo; se deslizares para o próximo, voltas
+ *    para a conversa.
+ *  - No TikTok, deslizar no feed leva-te para a Caixa de entrada (mensagens).
  */
 class BlockerService : AccessibilityService() {
 
     private data class AppRules(
         val prefKey: String,
-        /** IDs de botões da barra inferior que correspondem à aba de vídeos curtos. */
-        val tabIds: List<String>,
-        /** Texto/descrição do botão da aba (plano B caso os IDs mudem). */
-        val tabLabels: List<String>,
-        /** IDs de elementos que só existem dentro do leitor de vídeos curtos. */
+        /** Se não vazio, o leitor tem de ter um destes pedaços no ID (dentro do próprio leitor). */
+        val idHints: List<String>,
+        /** IDs exatos que, se visíveis, confirmam que o leitor de reels está aberto. */
         val viewerIds: List<String>,
+        /** Nome do botão para onde ir em vez de "voltar" (ex.: Caixa de entrada no TikTok). */
+        val redirectLabels: List<String> = emptyList(),
+    )
+
+    private val tiktok = AppRules(
+        prefKey = Prefs.TIKTOK,
+        idHints = emptyList(),
+        viewerIds = emptyList(),
+        redirectLabels = listOf("Caixa de entrada", "Inbox", "Mensagens", "Messages"),
     )
 
     private val rules = mapOf(
         "com.instagram.android" to AppRules(
             prefKey = Prefs.INSTAGRAM,
-            tabIds = listOf("com.instagram.android:id/clips_tab"),
-            tabLabels = listOf("Reels"),
+            idHints = listOf("clips"),
             viewerIds = listOf(
                 "com.instagram.android:id/clips_viewer_view_pager",
                 "com.instagram.android:id/clips_viewer_fragment_container",
@@ -42,32 +49,30 @@ class BlockerService : AccessibilityService() {
         ),
         "com.google.android.youtube" to AppRules(
             prefKey = Prefs.YOUTUBE,
-            tabIds = emptyList(),
-            tabLabels = listOf("Shorts"),
+            idHints = listOf("reel"),
             viewerIds = listOf(
                 "com.google.android.youtube:id/reel_recycler",
                 "com.google.android.youtube:id/reel_player_page_container",
-                "com.google.android.youtube:id/reel_watch_player",
             ),
         ),
         "com.facebook.katana" to AppRules(
             prefKey = Prefs.FACEBOOK,
-            tabIds = emptyList(),
-            tabLabels = listOf("Reels"),
+            idHints = emptyList(),
             viewerIds = emptyList(),
         ),
+        "com.zhiliaoapp.musically" to tiktok,
+        "com.ss.android.ugc.trill" to tiktok,
+        "com.ss.android.ugc.aweme" to tiktok,
     )
 
-    private val tiktokPackages = setOf(
-        "com.zhiliaoapp.musically",
-        "com.ss.android.ugc.trill",
-        "com.ss.android.ugc.aweme",
-    )
+    /** Leitor que estamos a seguir e o índice do vídeo em que ele estava quando o vimos. */
+    private var pagerKey: Int? = null
+    private var pagerBaseIndex = -1
+    private var pagerScrollY = 0
 
-    /** Momento em que o leitor de vídeos curtos foi detetado (0 = fechado). */
-    private var viewerOpenedAt = 0L
-    private var viewerPackage: String? = null
     private var lastActionAt = 0L
+    private val recentActions = ArrayDeque<Long>()
+    private var pausedUntil = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -76,101 +81,139 @@ class BlockerService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString() ?: return
-
-        if (pkg in tiktokPackages) {
-            if (Prefs.isOn(this, Prefs.TIKTOK)) {
-                block(GLOBAL_ACTION_HOME, "TikTok bloqueado")
-            }
-            return
-        }
-
         val app = rules[pkg] ?: return
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            resetPager()
+            return
+        }
+        if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
         if (!Prefs.isOn(this, app.prefKey)) return
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != pkg) return
 
-        // Regra 1: a aba Reels/Shorts está selecionada.
-        if (isShortsTabSelected(root, app)) {
-            block(GLOBAL_ACTION_BACK, "Aba de vídeos curtos bloqueada")
+        val source = event.source ?: return
+        if (!isFullScreenPager(source)) return
+        if (!matchesApp(source, app)) return
+
+        // Um leitor novo: guarda o vídeo atual. O vídeo que abriste pode ser visto à vontade.
+        val key = source.hashCode()
+        if (key != pagerKey) {
+            pagerKey = key
+            pagerBaseIndex = event.fromIndex
+            pagerScrollY = 0
             return
         }
 
-        // Regra 2: leitor aberto (ex.: vindo das mensagens) -> só 1 vídeo, sem scroll.
-        val viewerOpen = app.viewerIds.any { hasId(root, it) }
-        val now = SystemClock.uptimeMillis()
-        if (!viewerOpen) {
-            if (viewerPackage == pkg) {
-                viewerOpenedAt = 0L
-                viewerPackage = null
-            }
-            return
-        }
-        if (viewerPackage != pkg || viewerOpenedAt == 0L) {
-            viewerOpenedAt = now
-            viewerPackage = pkg
-            return
-        }
-
-        // Ignora eventos de scroll da animação de abertura do vídeo.
-        val grace = now - viewerOpenedAt > OPEN_GRACE_MS
-        if (grace && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            viewerOpenedAt = 0L
-            viewerPackage = null
-            block(GLOBAL_ACTION_BACK, "Scroll de reels bloqueado")
+        if (movedToAnotherVideo(event)) {
+            resetPager()
+            block(app)
         }
     }
 
-    private fun isShortsTabSelected(root: AccessibilityNodeInfo, app: AppRules): Boolean {
-        for (id in app.tabIds) {
-            val nodes = root.findAccessibilityNodeInfosByViewId(id)
-            if (nodes.any { it.isSelected }) return true
-            if (nodes.isNotEmpty()) return false // botão encontrado mas não selecionado
+    /** Verdadeiro quando o utilizador mudou de vídeo (e não apenas tocou/arrastou um bocadinho). */
+    private fun movedToAnotherVideo(event: AccessibilityEvent): Boolean {
+        if (event.fromIndex >= 0 && pagerBaseIndex >= 0) {
+            return event.fromIndex != pagerBaseIndex
         }
-        // Plano B: procurar um botão da barra inferior com o nome "Reels"/"Shorts".
-        for (label in app.tabLabels) {
+        // Plano B para apps que não dizem o índice: soma do deslocamento vertical.
+        if (android.os.Build.VERSION.SDK_INT < 28) return false
+        pagerScrollY += event.scrollDeltaY
+        return kotlin.math.abs(pagerScrollY) > screenHeight() * 0.5
+    }
+
+    /**
+     * Um "leitor de vídeos curtos" é uma lista que ocupa (quase) o ecrã todo e em que
+     * um único item preenche o ecrã. A página inicial, as conversas, etc. têm vários itens
+     * visíveis ao mesmo tempo, por isso não contam.
+     */
+    private fun isFullScreenPager(node: AccessibilityNodeInfo): Boolean {
+        val screenH = screenHeight()
+        val screenW = resources.displayMetrics.widthPixels
+        val b = Rect()
+        node.getBoundsInScreen(b)
+        if (b.height() < screenH * 0.65 || b.width() < screenW * 0.9) return false
+
+        var bigChildren = 0
+        var visibleChildren = 0
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (!child.isVisibleToUser) continue
+            visibleChildren++
+            val cb = Rect()
+            child.getBoundsInScreen(cb)
+            if (cb.height() >= b.height() * 0.9) bigChildren++
+        }
+        return bigChildren >= 1 && visibleChildren <= 3
+    }
+
+    private fun matchesApp(source: AccessibilityNodeInfo, app: AppRules): Boolean {
+        if (app.idHints.isEmpty() && app.viewerIds.isEmpty()) return true
+
+        var node: AccessibilityNodeInfo? = source
+        var depth = 0
+        while (node != null && depth < 6) {
+            val id = node.viewIdResourceName
+            if (id != null && app.idHints.any { id.contains(it, ignoreCase = true) }) return true
+            node = node.parent
+            depth++
+        }
+        val root = rootInActiveWindow ?: return false
+        return app.viewerIds.any { id ->
+            root.findAccessibilityNodeInfosByViewId(id).any { it.isVisibleToUser }
+        }
+    }
+
+    private fun block(app: AppRules) {
+        val now = SystemClock.uptimeMillis()
+        if (now < pausedUntil) return
+        if (now - lastActionAt < ACTION_COOLDOWN_MS) return
+
+        // Segurança: se atuarmos demasiadas vezes seguidas, algo está mal detetado -> pausa,
+        // para nunca deixar a app inutilizável.
+        while (recentActions.isNotEmpty() && now - recentActions.first() > 10_000) {
+            recentActions.removeFirst()
+        }
+        if (recentActions.size >= 4) {
+            pausedUntil = now + 30_000
+            recentActions.clear()
+            Toast.makeText(this, "Bloqueador em pausa 30 s", Toast.LENGTH_SHORT).show()
+            return
+        }
+        recentActions.addLast(now)
+        lastActionAt = now
+
+        if (!clickRedirect(app)) performGlobalAction(GLOBAL_ACTION_BACK)
+        Prefs.incrementBlocked(this)
+        Toast.makeText(this, "Scroll de vídeos curtos bloqueado", Toast.LENGTH_SHORT).show()
+    }
+
+    /** No TikTok, em vez de voltar atrás (o que fecharia a app), abre a Caixa de entrada. */
+    private fun clickRedirect(app: AppRules): Boolean {
+        if (app.redirectLabels.isEmpty()) return false
+        val root = rootInActiveWindow ?: return false
+        for (label in app.redirectLabels) {
             for (node in root.findAccessibilityNodeInfosByText(label)) {
-                if (!isExactLabel(node, label)) continue
-                if (node.isSelected || node.parent?.isSelected == true) {
-                    if (isInBottomBar(node)) return true
-                }
+                val b = Rect()
+                node.getBoundsInScreen(b)
+                if (b.top < screenHeight() * 0.8) continue // só a barra inferior
+                var target: AccessibilityNodeInfo? = node
+                while (target != null && !target.isClickable) target = target.parent
+                if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
             }
         }
         return false
     }
 
-    private fun isExactLabel(node: AccessibilityNodeInfo, label: String): Boolean {
-        val text = node.text?.toString()?.trim()
-        val desc = node.contentDescription?.toString()?.trim()
-        return text.equals(label, ignoreCase = true) ||
-            desc.equals(label, ignoreCase = true) ||
-            desc?.startsWith("$label,", ignoreCase = true) == true ||
-            desc?.startsWith("$label ", ignoreCase = true) == true
+    private fun resetPager() {
+        pagerKey = null
+        pagerBaseIndex = -1
+        pagerScrollY = 0
     }
 
-    /** O botão tem de estar no quinto inferior do ecrã (barra de navegação da app). */
-    private fun isInBottomBar(node: AccessibilityNodeInfo): Boolean {
-        val bounds = android.graphics.Rect()
-        node.getBoundsInScreen(bounds)
-        val screenH = resources.displayMetrics.heightPixels
-        return bounds.top > screenH * 0.8
-    }
-
-    private fun hasId(root: AccessibilityNodeInfo, id: String) =
-        root.findAccessibilityNodeInfosByViewId(id).isNotEmpty()
-
-    private fun block(action: Int, message: String) {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastActionAt < ACTION_COOLDOWN_MS) return
-        lastActionAt = now
-        performGlobalAction(action)
-        Prefs.incrementBlocked(this)
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-    }
+    private fun screenHeight() = resources.displayMetrics.heightPixels
 
     override fun onInterrupt() {}
 
     companion object {
-        private const val OPEN_GRACE_MS = 1200L
-        private const val ACTION_COOLDOWN_MS = 800L
+        private const val ACTION_COOLDOWN_MS = 1000L
     }
 }

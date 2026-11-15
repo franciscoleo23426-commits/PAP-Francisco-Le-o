@@ -45,6 +45,16 @@ class MainActivity : Activity() {
         }
         layout.addView(openSettings)
 
+        layout.addView(Button(this).apply {
+            text = "Abrir informações da app (permitir definições restritas)"
+            setOnClickListener {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(android.net.Uri.parse("package:$packageName"))
+                )
+            }
+        })
+
         layout.addView(TextView(this).apply {
             text = "\nO que bloquear:"
             textSize = 16f
@@ -67,7 +77,8 @@ class MainActivity : Activity() {
             text = "Como ativar:\n" +
                 "1. Carrega no botão acima.\n" +
                 "2. Escolhe \"Apps instaladas\" (ou \"Serviços transferidos\") → \"Bloqueador de Reels\" → Ativar.\n" +
-                "3. Se aparecer \"Definição restrita\": vai a Definições → Apps → Bloqueador de Reels → ⋮ (canto superior direito) → \"Permitir definições restritas\" e repete o passo 2.\n\n" +
+                "3. Se aparecer \"Definição restrita\": carrega em OK, depois no 2.º botão acima → ⋮ (canto superior direito) → \"Permitir definições restritas\" e repete o passo 2.\n" +
+                "   (A opção ⋮ só aparece DEPOIS de tentares ativar uma vez.)\n\n" +
                 "Esta app não usa internet e não recolhe dados."
         })
 
